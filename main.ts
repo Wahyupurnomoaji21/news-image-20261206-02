@@ -12,23 +12,74 @@
 //
 // No network, no drawing, no randomness: the same bytes go out on every
 // run, so the two grader runs are byte-identical by construction.
+// Before the copy, the source is validated: it must start with the JPEG
+// SOI marker (0xFFD8) and stay within the gate's 1 MiB size cap, so a
+// corrupt or oversized file fails loudly instead of producing an
+// invalid entry.
 
-import { copyFileSync, mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+// Gate limits from the competition rules: at most 1 MiB, and the file
+// is a JPEG, told apart by its first bytes.
+const MAX_BYTES = 1_048_576;
+const JPEG_SOI = 0xffd8;
+
 // Where this program lives, resolved from its own module URL — never a
 // relative path, so it works from any working directory.
-const here = dirname(fileURLToPath(import.meta.url));
-
-// The front page, as generated and stored in the repository.
-const source = join(here, "assets", "entry.png");
+function repoRoot(): string {
+  return dirname(fileURLToPath(import.meta.url));
+}
 
 // The grader's output directory, or a local fallback for manual runs.
-const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? join(here, "output");
-mkdirSync(outDir, { recursive: true });
+function outputDir(here: string): string {
+  return process.env.MAKEFUN_OUTPUT_DIR ?? join(here, "output");
+}
 
-const destination = join(outDir, "entry.png");
-copyFileSync(source, destination);
+// Read the stored front page and check it is a whole, in-limit JPEG
+// before anything is written out.
+function loadValidatedSource(sourcePath: string): Buffer {
+  const bytes = readFileSync(sourcePath);
+  if (bytes.length === 0) {
+    throw new Error(`Source image is empty: ${sourcePath}`);
+  }
+  if (bytes.length > MAX_BYTES) {
+    throw new Error(
+      `Source image is ${bytes.length} bytes, over the ${MAX_BYTES} byte cap`,
+    );
+  }
+  if (bytes.readUInt16BE(0) !== JPEG_SOI) {
+    throw new Error(
+      `Source image is not a JPEG (missing SOI marker): ${sourcePath}`,
+    );
+  }
+  return bytes;
+}
 
-console.log(`Wrote ${destination}`);
+// Copy the validated bytes to the output directory, unchanged, then
+// read the destination back and confirm it holds exactly the same
+// number of bytes that were written.
+function publish(bytes: Buffer, outDir: string): string {
+  mkdirSync(outDir, { recursive: true });
+  const destination = join(outDir, "entry.png");
+  writeFileSync(destination, bytes);
+  const written = readFileSync(destination);
+  if (written.length !== bytes.length) {
+    throw new Error(
+      `Output size mismatch: wrote ${bytes.length} bytes, ` +
+        `destination holds ${written.length}`,
+    );
+  }
+  return destination;
+}
+
+function main(): void {
+  const here = repoRoot();
+  const source = join(here, "assets", "entry.png");
+  const bytes = loadValidatedSource(source);
+  const destination = publish(bytes, outputDir(here));
+  console.log(`Wrote ${destination} (${bytes.length} bytes)`);
+}
+
+main();
